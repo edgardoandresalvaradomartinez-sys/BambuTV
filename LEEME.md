@@ -2,6 +2,10 @@
 
 Muestra en pantalla completa: cámara, estado, % de avance, tiempo restante y hora de término, capa, temperaturas de boquilla y cama, velocidad, ventilador y los 4 rollos del AMS lite (color, tipo, % restante y cuál está en uso). Todo por la red local, sin pasar por la nube.
 
+## Descargar el APK listo
+
+El instalador firmado está en la carpeta [`apk/`](apk/) (`BambuTV-1.1.apk`). Descárgalo y pásalo al TV box.
+
 ## Compilar el APK
 
 **Opción A: GitHub (sin instalar nada)**

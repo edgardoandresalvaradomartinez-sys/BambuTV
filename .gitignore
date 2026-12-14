@@ -9,3 +9,4 @@ local.properties
 CLAVE-LLAVE.txt
 build-manual/
 *.apk
+!apk/*.apk
