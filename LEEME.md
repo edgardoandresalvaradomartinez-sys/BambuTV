@@ -1,34 +1,64 @@
-# Bambu TV: monitor de la Bambu Lab A1 para Android TV / TV box
+# Bambu TV
 
-Muestra en pantalla completa: cámara, estado, % de avance, tiempo restante y hora de término, capa, temperaturas de boquilla y cama, velocidad, ventilador y los 4 rollos del AMS lite (color, tipo, % restante y cuál está en uso). Todo por la red local, sin pasar por la nube.
+**Monitor de la impresora Bambu Lab A1 en tu televisor.** Instálala en un TV box o Android TV y sigue tus impresiones en pantalla completa, sin abrir el celular ni el computador. Funciona dentro de tu red WiFi, sin pasar por la nube de Bambu.
 
-## Descargar el APK listo
+![Pantalla principal](docs/pantalla.png)
 
-El instalador firmado está en la carpeta [`apk/`](apk/) (`BambuTV-1.1.apk`). Descárgalo y pásalo al TV box.
+## Qué muestra
+
+- **Cámara en vivo** de la impresora.
+- **Estado**: imprimiendo, preparando, en pausa, terminada o falló (con el código de error).
+- **Avance**: porcentaje, barra de progreso y capa actual / total.
+- **Tiempo restante** y **hora de término**.
+- **Temperaturas** de boquilla y cama, con su objetivo.
+- **Velocidad** (Silencioso, Estándar, Sport, Ludicrous) y **ventilador**.
+- **AMS lite**: los 4 rollos con su color, tipo, % restante y cuál está en uso.
+- Hora actual y estado de la conexión WiFi.
+
+Se maneja con el control remoto: flechas, OK y la tecla MENÚ.
+
+## Descargar
+
+El instalador firmado está en la carpeta [`apk/`](apk/): **BambuTV-1.1.apk**. Funciona en Android 5.0 o superior.
+
+## Enviarla al TV box con "Send Files to TV"
+
+1. **Instala la app *Send Files to TV*** (de Yablio) en tu **celular** desde Google Play, y en el **TV box** desde la Play Store del TV (o con Downloader si no aparece).
+2. Conecta **el celular y el TV box a la misma red WiFi**.
+3. Descarga **BambuTV-1.1.apk** en el celular, desde esta página (carpeta `apk/` → *Download*) o desde tu Google Drive.
+4. En el **TV box**, abre *Send Files to TV* y elige **RECEIVE** (Recibir). Déjala abierta.
+5. En el **celular**, abre *Send Files to TV*, toca **SEND** (Enviar), busca **BambuTV-1.1.apk** (normalmente en *Descargas*) y elige tu TV box en la lista.
+6. Cuando el TV termine de recibir, toca el archivo para abrirlo. Si no se abre, ve en el TV a la carpeta **Download** con un explorador de archivos y ábrelo desde ahí.
+7. La primera vez Android pide permiso: activa **"Permitir de esta fuente"** / **"Orígenes desconocidos"** para *Send Files to TV* (o para el explorador de archivos), vuelve atrás y toca **Instalar**.
+8. Bambu TV aparece en el menú de apps del TV con su banner.
+
+Para **actualizar**, repite los pasos con el APK nuevo: se instala encima y conserva la configuración.
+
+## Configurar
+
+![Configuración](docs/configuracion.png)
+
+La primera vez se abre sola. Después puedes volver con el botón **Configurar** (flechas + OK) o con la tecla **MENÚ** del control.
+
+| Campo | Dónde lo encuentras en la A1 |
+|---|---|
+| **IP de la impresora** | Ajustes → Red (WLAN). Te conviene dejarle una IP fija en tu router. |
+| **Número de serie** | Ajustes → Dispositivo, o en Bambu Handy / Bambu Studio. |
+| **Código de acceso** (8 caracteres) | Ajustes → página 3 → **Modo solo LAN**. Escríbelo tal cual (mayúsculas y minúsculas). |
+| **Mostrar cámara** | Déjala marcada para ver la cámara. |
+
+Toca **Guardar** y la pantalla principal se conecta sola.
+
+## Si no conecta
+
+- El TV box y la impresora deben estar en la **misma red**.
+- Si no aparecen datos, activa en la A1 el **Modo solo LAN** y luego el **Modo desarrollador**. Con eso, Bambu Handy deja de funcionar por la nube.
+- Si el código de acceso sale en ceros o cambió, apaga y vuelve a prender el Modo solo LAN y copia el código nuevo.
+- Si no aparece la cámara, activa la **vista en vivo en LAN (liveview)** en los ajustes de la impresora.
+- La A1 admite pocas conexiones de cámara a la vez. Si Bambu Studio o Home Assistant están mirando la cámara, puede que aquí no se vea.
 
 ## Compilar el APK
 
-**Opción A: GitHub (sin instalar nada)**
-1. Crea un repositorio en github.com y sube todo el contenido de esta carpeta, incluida `.github/`.
-2. Entra a la pestaña **Actions**. El flujo "Compilar APK" se ejecuta solo (también lo puedes lanzar con *Run workflow*).
-3. Cuando termine (unos 3 a 5 minutos), descarga el artefacto **BambuTV-apk**. Es un .zip que trae `app-debug.apk`.
-
-**Opción B: Android Studio**
-Abre la carpeta y usa *Build → Build APK(s)*.
-
-## Instalar en el TV box
-Copia `app-debug.apk` a un pendrive, o súbelo a Google Drive y usa la app "Downloader". Ábrelo con un explorador de archivos en el TV box y acepta "orígenes desconocidos".
-
-## Configurar
-Al abrir la app por primera vez se te pedirá:
-- **IP**: en la pantalla de la A1, Ajustes → WLAN. Te conviene fijarle una IP en tu router.
-- **Código de acceso**: en la misma pantalla de WLAN.
-- **Número de serie**: en Ajustes → Dispositivo, o en Bambu Handy / Bambu Studio.
-
-Puedes volver a la configuración con el botón "Configurar" o con la tecla MENÚ del control.
-
-## Si no conecta
-- El TV box y la impresora deben estar en la misma red.
-- Si no aparecen datos, activa el **Modo solo LAN** y luego el **Modo desarrollador** en la A1. Con eso, Bambu Handy deja de funcionar por la nube.
-- Si no aparece la cámara, activa la opción de **liveview / vista en vivo en LAN** en los ajustes de la impresora.
-- La A1 admite pocas conexiones de cámara a la vez. Si tienes Bambu Studio o Home Assistant mirando la cámara al mismo tiempo, es posible que no se vea aquí.
+- **GitHub Actions:** cada vez que cambia el código, la pestaña **Actions** compila el APK solo. Descarga el artefacto **BambuTV-apk** (trae un APK de prueba sin firmar con tu llave).
+- **Android Studio:** abre la carpeta y usa *Build → Build APK(s)*.
+- **Sin Gradle (Linux):** `herramientas/compilar_sin_gradle.sh` arma el APK firmado. La llave de firma no está en este repositorio.
