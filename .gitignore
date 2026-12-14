@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+
+# Llave de firma: no subir
+*.jks
+CLAVE-LLAVE.txt
+build-manual/
+*.apk
