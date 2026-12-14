@@ -3,11 +3,17 @@ package cl.bambutv
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -15,7 +21,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,10 +29,25 @@ import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
 
-    private var mqtt: BambuMqtt? = null
-    private var camera: BambuCamera? = null
-    private var state = JSONObject()
+    private object Mode { const val SINGLE = 0; const val GRID = 1 }
 
+    private var conns: List<PrinterConn> = emptyList()
+    private var idx = 0
+    private var mode = Mode.GRID
+    private var rotateSec = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val rotateTick = object : Runnable {
+        override fun run() {
+            if (mode == Mode.SINGLE && conns.size > 1 && rotateSec > 0) {
+                idx = (idx + 1) % conns.size
+                showSingle()
+            }
+        }
+    }
+
+    // Vista de una impresora
+    private lateinit var single: View
+    private lateinit var cameraFrame: FrameLayout
     private lateinit var ivCamera: ImageView
     private lateinit var tvCameraMsg: TextView
     private lateinit var tvStatus: TextView
@@ -46,18 +66,29 @@ class MainActivity : Activity() {
     private lateinit var amsSlots: LinearLayout
     private lateinit var tvConn: TextView
     private lateinit var connDot: View
+    private lateinit var tvTitle: TextView
+    private lateinit var tvModel: TextView
+    private lateinit var tvPage: TextView
+    private lateinit var navPrev: View
+    private lateinit var navNext: View
+    private lateinit var btnRotate: Button
+    private lateinit var btnAll: Button
+
+    // Vista de todas
+    private lateinit var grid: View
+    private lateinit var gridArea: LinearLayout
+    private lateinit var gridSummary: TextView
+    private lateinit var btnRotateG: Button
+    private val cards = ArrayList<Card>()
 
     private val slots = ArrayList<Slot>()
 
-    private var connText = ""
-    private var connected = false
-    private var wifiText = ""
+    private class Slot(val root: LinearLayout, val circle: View, val type: TextView, val remain: TextView)
 
-    private class Slot(
-        val root: LinearLayout,
-        val circle: View,
-        val type: TextView,
-        val remain: TextView
+    private class Card(
+        val root: LinearLayout, val camera: ImageView, val camMsg: TextView,
+        val name: TextView, val chip: TextView, val percent: TextView,
+        val remaining: TextView, val eta: TextView, val bar: ProgressBar, val temps: TextView
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +96,8 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
 
+        single = findViewById(R.id.single)
+        cameraFrame = findViewById(R.id.cameraFrame)
         ivCamera = findViewById(R.id.camera)
         tvCameraMsg = findViewById(R.id.cameraMsg)
         tvStatus = findViewById(R.id.status)
@@ -83,78 +116,82 @@ class MainActivity : Activity() {
         amsSlots = findViewById(R.id.amsSlots)
         tvConn = findViewById(R.id.conn)
         connDot = findViewById(R.id.connDot)
+        tvTitle = findViewById(R.id.title)
+        tvModel = findViewById(R.id.model)
+        tvPage = findViewById(R.id.page)
+        navPrev = findViewById(R.id.navPrev)
+        navNext = findViewById(R.id.navNext)
+        btnRotate = findViewById(R.id.btnRotate)
+        btnAll = findViewById(R.id.btnAll)
 
-        findViewById<FrameLayout>(R.id.cameraFrame).clipToOutline = true
+        grid = findViewById(R.id.grid)
+        gridArea = findViewById(R.id.gridArea)
+        gridSummary = findViewById(R.id.gridSummary)
+        btnRotateG = findViewById(R.id.btnRotateG)
 
-        val btn = findViewById<Button>(R.id.btnSettings)
-        btn.setOnClickListener { openSettings() }
-        btn.requestFocus()
+        cameraFrame.clipToOutline = true
+
+        findViewById<Button>(R.id.btnSettings).setOnClickListener { openSettings() }
+        findViewById<Button>(R.id.btnSettingsG).setOnClickListener { openSettings() }
+        btnAll.setOnClickListener { showGrid() }
+        btnRotate.setOnClickListener { cycleRotate() }
+        btnRotateG.setOnClickListener { cycleRotate() }
+        navPrev.setOnClickListener { step(-1) }
+        navNext.setOnClickListener { step(1) }
 
         buildSlots()
-        renderConn()
 
-        if (savedInstanceState == null && !Prefs.load(this).isComplete) openSettings()
+        if (savedInstanceState == null && Prefs.printers(this).none { it.isComplete }) openSettings()
+        idx = Prefs.lastIndex(this)
     }
 
     override fun onResume() {
         super.onResume()
-        val cfg = Prefs.load(this)
-        if (!cfg.isComplete) {
-            setStatusChip("Sin configurar", "#9AA0A8")
-            tvFile.text = "Presiona OK en «Configurar» para ingresar los datos."
-            return
-        }
-        state = JSONObject()
-        render()
-
-        mqtt = BambuMqtt(
-            cfg,
-            onReport = { json -> runOnUiThread { onReport(json) } },
-            onStatus = { s ->
-                runOnUiThread {
-                    connText = s
-                    connected = s.startsWith("Conectado")
-                    renderConn()
-                }
+        rotateSec = Prefs.rotateSeconds(this)
+        val list = Prefs.printers(this)
+        conns = list.map { PrinterConn(it) }
+        if (idx !in conns.indices) idx = 0
+        conns.forEachIndexed { i, c ->
+            c.onChange = {
+                if (mode == Mode.SINGLE && i == idx) renderSingle()
+                else if (mode == Mode.GRID) { updateCard(i); renderSummary() }
             }
-        ).also { it.start() }
-
-        if (cfg.camera) {
-            tvCameraMsg.text = "Conectando cámara…"
-            tvCameraMsg.visibility = View.VISIBLE
-            camera = BambuCamera(
-                cfg.ip, cfg.code,
-                onFrame = { bmp -> runOnUiThread { ivCamera.setImageBitmap(bmp) } },
-                onStatus = { s ->
-                    runOnUiThread {
-                        if (s == null) {
-                            tvCameraMsg.visibility = View.GONE
-                        } else {
-                            tvCameraMsg.text = s
-                            tvCameraMsg.visibility = View.VISIBLE
-                        }
-                    }
-                }
-            ).also { it.start() }
-        } else {
-            ivCamera.setImageDrawable(null)
-            tvCameraMsg.text = "Cámara desactivada"
-            tvCameraMsg.visibility = View.VISIBLE
+            c.onFrame = {
+                if (mode == Mode.SINGLE && i == idx) renderCamera()
+                else if (mode == Mode.GRID) updateCardCamera(i)
+            }
+            c.start()
         }
+        updateRotateLabels()
+        if (conns.size <= 1) mode = Mode.SINGLE
+        if (mode == Mode.GRID) showGrid() else showSingle()
     }
 
     override fun onPause() {
         super.onPause()
-        mqtt?.stop(); mqtt = null
-        camera?.stop(); camera = null
+        handler.removeCallbacks(rotateTick)
+        conns.forEach { it.onChange = null; it.onFrame = null; it.stop() }
+        Prefs.setLastIndex(this, idx)
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS) {
-            openSettings()
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> { openSettings(); return true }
+                KeyEvent.KEYCODE_BACK -> if (mode == Mode.SINGLE && conns.size > 1) { showGrid(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val f = currentFocus
+                    if (mode == Mode.SINGLE && conns.size > 1 && (f == null || f === cameraFrame)) {
+                        step(if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1)
+                        return true
+                    }
+                }
+            }
+        } else if (event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_BACK &&
+            mode == Mode.SINGLE && conns.size > 1) {
             return true
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     private fun openSettings() {
@@ -163,122 +200,150 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
 
-    // ---------- Datos ----------
+    // ---------- Navegación ----------
 
-    private fun onReport(json: JSONObject) {
-        val print = json.optJSONObject("print") ?: return
-        deepMerge(state, print)
-        render()
+    private fun step(d: Int) {
+        if (conns.size < 2) return
+        idx = (idx + d + conns.size) % conns.size
+        showSingle()
     }
 
-    /** La A1 manda solo lo que cambia: se acumula, y las listas con "id" (AMS, bandejas) se fusionan por id. */
-    private fun deepMerge(target: JSONObject, src: JSONObject) {
-        val keys = src.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = src.get(k)
-            val existing = target.opt(k)
-            when {
-                v is JSONObject && existing is JSONObject -> deepMerge(existing, v)
-                v is JSONArray && existing is JSONArray && isIdArray(v) && isIdArray(existing) ->
-                    mergeById(existing, v)
-                else -> target.put(k, v)
-            }
+    private fun showSingle() {
+        mode = Mode.SINGLE
+        grid.visibility = View.GONE
+        single.visibility = View.VISIBLE
+        val multi = conns.size > 1
+        val vis = if (multi) View.VISIBLE else View.GONE
+        navPrev.visibility = vis; navNext.visibility = vis; tvPage.visibility = vis
+        btnRotate.visibility = vis; btnAll.visibility = vis
+        renderSingle()
+        renderCamera()
+        if (!btnAll.hasFocus() && !btnRotate.hasFocus() && !findViewById<View>(R.id.btnSettings).hasFocus()) {
+            if (multi) cameraFrame.requestFocus() else findViewById<View>(R.id.btnSettings).requestFocus()
         }
+        scheduleRotate()
     }
 
-    private fun isIdArray(a: JSONArray): Boolean {
-        if (a.length() == 0) return false
-        for (i in 0 until a.length()) {
-            val o = a.opt(i)
-            if (o !is JSONObject || !o.has("id")) return false
-        }
-        return true
+    private fun showGrid() {
+        if (conns.size < 2) { showSingle(); return }
+        mode = Mode.GRID
+        handler.removeCallbacks(rotateTick)
+        single.visibility = View.GONE
+        grid.visibility = View.VISIBLE
+        buildGrid()
+        cards.forEachIndexed { i, _ -> updateCard(i); updateCardCamera(i) }
+        renderSummary()
+        cards.getOrNull(idx)?.root?.requestFocus()
     }
 
-    private fun mergeById(target: JSONArray, src: JSONArray) {
-        for (i in 0 until src.length()) {
-            val o = src.getJSONObject(i)
-            val id = o.optString("id")
-            var found: JSONObject? = null
-            for (j in 0 until target.length()) {
-                val t = target.optJSONObject(j)
-                if (t != null && t.optString("id") == id) { found = t; break }
-            }
-            if (found != null) deepMerge(found, o) else target.put(o)
-        }
+    private fun cycleRotate() {
+        val opts = Prefs.ROTATE_OPTIONS
+        rotateSec = opts[(opts.indexOf(rotateSec) + 1).mod(opts.size)]
+        Prefs.setRotateSeconds(this, rotateSec)
+        updateRotateLabels()
+        scheduleRotate()
     }
 
-    private fun num(obj: JSONObject?, key: String): Double? {
-        val v = obj?.opt(key) ?: return null
-        return when (v) {
-            is Number -> v.toDouble()
-            is String -> v.trim().toDoubleOrNull()
-            else -> null
-        }
+    private fun updateRotateLabels() {
+        val t = if (rotateSec == 0) "↻ Rotar: no" else "↻ Rotar cada $rotateSec s"
+        btnRotate.text = t
+        btnRotateG.text = t
+        findViewById<TextView>(R.id.gridHint).text =
+            if (rotateSec == 0) "Flechas para moverte · OK abre la impresora en grande"
+            else "Flechas para moverte · OK abre la impresora en grande y pasan solas cada $rotateSec s"
     }
 
-    private fun render() {
-        val s = state
+    private fun scheduleRotate() {
+        handler.removeCallbacks(rotateTick)
+        if (mode == Mode.SINGLE && conns.size > 1 && rotateSec > 0) handler.postDelayed(rotateTick, rotateSec * 1000L)
+    }
 
-        val gcode = s.optString("gcode_state", "")
-        val (label, color) = when (gcode) {
-            "RUNNING" -> "Imprimiendo" to "#00AE42"
-            "PREPARE" -> "Preparando" to "#4FA3FF"
-            "SLICING" -> "Laminando" to "#4FA3FF"
-            "PAUSE" -> "En pausa" to "#FFB020"
-            "FINISH" -> "Terminada" to "#00AE42"
-            "FAILED" -> "Falló" to "#FF4D4D"
-            "IDLE" -> "Inactiva" to "#9AA0A8"
-            "" -> "Esperando datos…" to "#9AA0A8"
-            else -> gcode to "#9AA0A8"
+    // ---------- Una impresora ----------
+
+    private fun current(): PrinterConn? = conns.getOrNull(idx)
+
+    private fun renderSingle() {
+        val c = current()
+        if (c == null) {
+            tvTitle.text = "Bambu TV"
+            tvModel.text = ""
+            setStatusChip(tvStatus, "Sin configurar", "#9AA0A8")
+            tvFile.text = "Presiona OK en «Configurar» para agregar tu impresora."
+            tvConn.text = ""
+            dot(false)
+            return
         }
-        val err = num(s, "print_error")?.toLong() ?: 0L
-        if (err != 0L) setStatusChip("$label · error ${String.format("%08X", err)}", "#FF4D4D")
-        else setStatusChip(label, color)
+        val s = c.state
+        tvTitle.text = c.printer.name.ifBlank { "Impresora ${idx + 1}" }
+        tvModel.text = c.printer.model
+        tvPage.text = "${idx + 1} de ${conns.size}"
 
-        tvFile.text = s.optString("subtask_name", "").ifBlank { s.optString("gcode_file", "") }
+        val (label, color) = c.status()
+        setStatusChip(tvStatus, label, color)
 
-        val pct = num(s, "mc_percent")?.toInt() ?: 0
+        tvFile.text = if (!c.printer.isComplete) "Faltan datos: completa IP, número de serie y código en «Configurar»."
+        else s.optString("subtask_name", "").ifBlank { s.optString("gcode_file", "") }
+
+        val pct = c.num("mc_percent")?.toInt() ?: 0
         tvPercent.text = "$pct%"
         progress.progress = pct
 
-        val remain = num(s, "mc_remaining_time")?.toInt()
-        val active = gcode == "RUNNING" || gcode == "PAUSE" || gcode == "PREPARE"
-        if (remain != null && active) {
-            tvRemaining.text = formatMinutes(remain)
-            val eta = SimpleDateFormat("HH:mm", Locale.getDefault())
-                .format(Date(System.currentTimeMillis() + remain * 60_000L))
-            tvEta.text = "termina $eta"
+        val remain = c.num("mc_remaining_time")?.toInt()
+        if (remain != null && c.isActive) {
+            tvRemaining.text = PrinterConn.formatMinutes(remain)
+            tvEta.text = "termina " + eta(remain)
         } else {
             tvRemaining.text = ""
             tvEta.text = ""
         }
 
-        val layer = num(s, "layer_num")?.toInt()
-        val total = num(s, "total_layer_num")?.toInt()
+        val layer = c.num("layer_num")?.toInt()
+        val total = c.num("total_layer_num")?.toInt()
         tvLayer.text = if (layer != null && total != null && total > 0) "Capa $layer / $total" else ""
 
-        setTemp(tvNozzle, tvNozzleTarget, num(s, "nozzle_temper"), num(s, "nozzle_target_temper"))
-        setTemp(tvBed, tvBedTarget, num(s, "bed_temper"), num(s, "bed_target_temper"))
+        setTemp(tvNozzle, tvNozzleTarget, c.num("nozzle_temper"), c.num("nozzle_target_temper"))
+        setTemp(tvBed, tvBedTarget, c.num("bed_temper"), c.num("bed_target_temper"))
 
-        val speed = when (num(s, "spd_lvl")?.toInt()) {
+        val speed = when (c.num("spd_lvl")?.toInt()) {
             1 -> "Silencioso"; 2 -> "Estándar"; 3 -> "Sport"; 4 -> "Ludicrous"; else -> null
         }
-        val fan = num(s, "cooling_fan_speed")?.let { ((it / 15.0) * 10).roundToInt() * 10 }
+        val fan = c.num("cooling_fan_speed")?.let { ((it / 15.0) * 10).roundToInt() * 10 }
         tvSpeed.text = listOfNotNull(speed, fan?.let { "Ventilador $it%" }).joinToString("  ·  ")
 
-        renderAms(s)
+        renderAms(c)
 
-        wifiText = s.optString("wifi_signal", "")
-        renderConn()
+        val wifi = s.optString("wifi_signal", "")
+        tvConn.text = if (wifi.isNotBlank()) "${c.connText} · WiFi $wifi" else c.connText
+        dot(c.connected)
     }
 
-    private fun setStatusChip(text: String, hex: String) {
+    private fun renderCamera() {
+        val c = current() ?: return
+        ivCamera.setImageBitmap(c.frame)
+        val msg = c.cameraMsg
+        if (msg == null) {
+            tvCameraMsg.visibility = View.GONE
+        } else {
+            tvCameraMsg.text = msg
+            tvCameraMsg.visibility = View.VISIBLE
+        }
+    }
+
+    private fun dot(on: Boolean) {
+        connDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (on) "#00AE42" else "#FF4D4D"))
+        }
+    }
+
+    private fun eta(min: Int): String =
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(System.currentTimeMillis() + min * 60_000L))
+
+    private fun setStatusChip(tv: TextView, text: String, hex: String) {
         val c = Color.parseColor(hex)
-        tvStatus.text = text
-        tvStatus.setTextColor(c)
-        tvStatus.background = GradientDrawable().apply {
+        tv.text = text
+        tv.setTextColor(c)
+        tv.background = GradientDrawable().apply {
             cornerRadius = dp(14).toFloat()
             setColor(Color.argb(46, Color.red(c), Color.green(c), Color.blue(c)))
         }
@@ -289,7 +354,7 @@ class MainActivity : Activity() {
         target.text = if (tgt != null && tgt > 0) "objetivo ${tgt.roundToInt()}°" else "apagada"
     }
 
-    // ---------- AMS lite ----------
+    // ---------- AMS ----------
 
     private fun buildSlots() {
         amsSlots.removeAllViews()
@@ -305,7 +370,7 @@ class MainActivity : Activity() {
             val type = TextView(this).apply {
                 setTextColor(Color.WHITE)
                 textSize = 14f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 maxLines = 1
             }
@@ -328,14 +393,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderAms(s: JSONObject) {
+    private fun renderAms(c: PrinterConn) {
+        val s = c.state
+        val lite = c.printer.model.startsWith("A1")
+        val amsName = if (lite) "AMS lite" else "AMS"
         val ams = s.optJSONObject("ams")
         val units = ams?.optJSONArray("ams")
         val trayNow = ams?.optString("tray_now", "")?.toIntOrNull()
         val unit = units?.optJSONObject(0)
 
         if (unit == null) {
-            // Sin AMS: solo bobina externa
             tvAmsTitle.text = "Bobina externa"
             val vt = s.optJSONObject("vt_tray")
             setSlot(slots[0], vt, vt != null)
@@ -346,8 +413,12 @@ class MainActivity : Activity() {
 
         val unitId = unit.optString("id", "0").toIntOrNull() ?: 0
         val trays = unit.optJSONArray("tray")
-        val externalInUse = trayNow == 254
-        tvAmsTitle.text = if (externalInUse) "AMS lite · usando bobina externa" else "AMS lite"
+        val more = (units.length() > 1)
+        tvAmsTitle.text = when {
+            trayNow == 254 -> "$amsName · usando bobina externa"
+            more -> "$amsName 1 de ${units.length()}"
+            else -> amsName
+        }
 
         for (i in 0 until 4) {
             var tray: JSONObject? = null
@@ -382,7 +453,7 @@ class MainActivity : Activity() {
         slot.type.text = if (empty) "Vacío" else type
         slot.type.setTextColor(if (empty) Color.parseColor("#5E646C") else Color.WHITE)
 
-        val remain = num(tray, "remain")?.toInt()
+        val remain = PrinterConn.num(tray, "remain")?.toInt()
         slot.remain.text = when {
             inUse -> "en uso"
             empty -> " "
@@ -398,18 +469,163 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderConn() {
-        val text = if (wifiText.isNotBlank()) "$connText · WiFi $wifiText" else connText
-        tvConn.text = text
-        connDot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor(if (connected) "#00AE42" else "#FF4D4D"))
+    // ---------- Todas ----------
+
+    private fun buildGrid() {
+        gridArea.removeAllViews()
+        cards.clear()
+        val n = conns.size
+        val cols = if (n <= 4) 2 else 3
+        val rows = (n + cols - 1) / cols
+        var k = 0
+        for (r in 0 until rows) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val rlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            if (r > 0) rlp.topMargin = dp(14)
+            gridArea.addView(row, rlp)
+            for (col in 0 until cols) {
+                val clp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                if (col > 0) clp.marginStart = dp(14)
+                if (k < n) {
+                    val card = makeCard(k, cols == 3)
+                    row.addView(card.root, clp)
+                    cards.add(card)
+                } else {
+                    row.addView(View(this), clp)
+                }
+                k++
+            }
         }
     }
 
-    private fun formatMinutes(m: Int): String {
-        val h = m / 60
-        val min = m % 60
-        return if (h > 0) "$h h $min min" else "$min min"
+    private fun cardBg(): StateListDrawable {
+        fun shape(stroke: Boolean) = GradientDrawable().apply {
+            cornerRadius = dp(16).toFloat()
+            setColor(Color.parseColor("#171A1E"))
+            if (stroke) setStroke(dp(3), Color.parseColor("#00AE42"))
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), shape(true))
+            addState(intArrayOf(), shape(false))
+        }
+    }
+
+    private fun makeCard(i: Int, narrow: Boolean): Card {
+        val root = LinearLayout(this).apply {
+            orientation = if (narrow) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            background = cardBg()
+            isFocusable = true
+            isClickable = true
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            clipToOutline = true
+            setOnClickListener { idx = i; showSingle() }
+        }
+        val camBox = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(13).toFloat()
+                setColor(Color.BLACK)
+            }
+            clipToOutline = true
+        }
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        camBox.addView(iv, FrameLayout.LayoutParams(-1, -1))
+        val camMsg = TextView(this).apply {
+            setTextColor(Color.parseColor("#7A808A"))
+            textSize = 12f
+            gravity = Gravity.CENTER
+        }
+        camBox.addView(camMsg, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        root.addView(camBox, if (narrow) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(0, -1, 1.15f))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(if (narrow) 8 else 10), dp(12), dp(10))
+        }
+        root.addView(info, if (narrow) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -1, 1f))
+
+        val c = conns[i]
+        val name = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 16f; setTypeface(typeface, Typeface.BOLD)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            text = c.printer.name.ifBlank { "Impresora ${i + 1}" }
+        }
+        val model = TextView(this).apply {
+            setTextColor(Color.parseColor("#7A808A")); textSize = 11f; text = c.printer.model
+            setPadding(dp(6), 0, 0, 0)
+        }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        head.addView(name, LinearLayout.LayoutParams(-2, -2).apply { weight = 0f })
+        head.addView(model)
+        info.addView(head)
+
+        val chip = TextView(this).apply {
+            textSize = 12f; setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(10), dp(2), dp(10), dp(2)); maxLines = 1
+        }
+        info.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+
+        if (!narrow) info.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val pctRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.BOTTOM }
+        val pct = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = if (narrow) 26f else 34f
+            setTypeface(typeface, Typeface.BOLD); includeFontPadding = false
+        }
+        pctRow.addView(pct)
+        val remCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        val rem = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; setTypeface(typeface, Typeface.BOLD); maxLines = 1 }
+        val eta = TextView(this).apply { setTextColor(Color.parseColor("#9AA0A8")); textSize = 11f; maxLines = 1 }
+        remCol.addView(rem); remCol.addView(eta)
+        pctRow.addView(remCol, LinearLayout.LayoutParams(0, -2, 1f))
+        info.addView(pctRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(if (narrow) 4 else 0) })
+
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressDrawable = resources.getDrawable(R.drawable.progress_bar, theme)
+        }
+        info.addView(bar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(6) })
+
+        val temps = TextView(this).apply { setTextColor(Color.parseColor("#9AA0A8")); textSize = 12f; maxLines = 1 }
+        info.addView(temps, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        return Card(root, iv, camMsg, name, chip, pct, rem, eta, bar, temps)
+    }
+
+    private fun updateCard(i: Int) {
+        val card = cards.getOrNull(i) ?: return
+        val c = conns[i]
+        val (label, color) = c.status()
+        setStatusChip(card.chip, label, color)
+        val hasData = c.state.length() > 0 && c.gcodeState.isNotBlank()
+        val pct = c.num("mc_percent")?.toInt()
+        card.percent.text = if (hasData && pct != null) "$pct%" else "—"
+        card.bar.progress = pct ?: 0
+        val remain = c.num("mc_remaining_time")?.toInt()
+        when {
+            remain != null && c.isActive -> { card.remaining.text = PrinterConn.formatMinutes(remain); card.eta.text = "termina " + eta(remain) }
+            c.gcodeState == "FINISH" -> { card.remaining.text = "Lista"; card.eta.text = "" }
+            !c.connected && c.printer.isComplete -> { card.remaining.text = ""; card.eta.text = "reintentando…" }
+            else -> { card.remaining.text = ""; card.eta.text = "" }
+        }
+        val n = c.num("nozzle_temper")?.roundToInt()?.let { "$it°" } ?: "—"
+        val b = c.num("bed_temper")?.roundToInt()?.let { "$it°" } ?: "—"
+        card.temps.text = android.text.Html.fromHtml(
+            "Boquilla <b><font color='#FF8A4C'>$n</font></b> &nbsp; Cama <b><font color='#FFB547'>$b</font></b>"
+        )
+    }
+
+    private fun updateCardCamera(i: Int) {
+        val card = cards.getOrNull(i) ?: return
+        val c = conns[i]
+        card.camera.setImageBitmap(c.frame)
+        val msg = c.cameraMsg
+        card.camMsg.text = msg ?: ""
+        card.camMsg.visibility = if (msg == null) View.GONE else View.VISIBLE
+    }
+
+    private fun renderSummary() {
+        val on = conns.count { it.connected }
+        val printing = conns.count { it.gcodeState == "RUNNING" }
+        gridSummary.text = "$on de ${conns.size} conectadas" + if (printing > 0) " · $printing imprimiendo" else ""
     }
 }

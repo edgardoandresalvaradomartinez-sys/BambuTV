@@ -13,7 +13,7 @@ import org.json.JSONObject
  * y entrega cada mensaje de estado. Reintenta solo si se corta.
  */
 class BambuMqtt(
-    private val cfg: Config,
+    private val cfg: Printer,
     private val onReport: (JSONObject) -> Unit,
     private val onStatus: (String) -> Unit
 ) {
